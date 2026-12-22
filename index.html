@@ -1,10 +1,10 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ideal Gas Lab</title>
-  <link rel="stylesheet" href="styles.css?v=16" />
+  <link rel="stylesheet" href="styles.css?v=19" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2317202b'/><circle cx='11' cy='13' r='3' fill='%2348c4d2'/><circle cx='21' cy='11' r='3' fill='%23e8d040'/><circle cx='16' cy='21' r='3' fill='%23e84048'/></svg>" />
 </head>
 <body>
@@ -43,6 +43,22 @@
         <p id="lawProportion" class="proportion"></p>
         <p id="lawStatement"></p>
         <p id="lawHint" class="hint"></p>
+      </div>
+
+      <div class="pvnrt hidden" id="pvnrtPanel">
+        <div class="pvnrt-head">
+          <h2>PV = nRT</h2>
+          <span class="hint">Solve for</span>
+          <div class="solve-group" role="group" aria-label="Variable to solve for">
+            <button type="button" class="solve active" data-solve="P">P</button>
+            <button type="button" class="solve" data-solve="V">V</button>
+            <button type="button" class="solve" data-solve="n">n</button>
+            <button type="button" class="solve" data-solve="T">T</button>
+          </div>
+          <p id="pvnrtEquation" class="pvnrt-eq"></p>
+        </div>
+        <div class="pvnrt-grid" id="pvnrtGrid"></div>
+        <p id="pvnrtChange" class="pvnrt-change"></p>
       </div>
 
       <div class="lab-row">
@@ -110,6 +126,7 @@
           <button type="button" class="step" data-target="amount" data-dir="1" aria-label="Increase amount">+</button>
           <span class="unit">mol</span>
         </div>
+        <input type="range" id="amountSlider" min="0.1" max="1" step="0.01" value="0.5" aria-label="Amount slider" />
       </div>
 
       <div class="stepper hidden" id="amountBWrap">
@@ -120,6 +137,7 @@
           <button type="button" class="step" data-target="amountB" data-dir="1" aria-label="Increase second amount">+</button>
           <span class="unit">mol</span>
         </div>
+        <input type="range" id="amountBSlider" min="0.1" max="1" step="0.01" value="0.4" aria-label="Second amount slider" />
       </div>
 
       <div class="stepper hidden" id="pressureHeldWrap">
@@ -130,11 +148,15 @@
           <button type="button" class="step" data-target="pressure" data-dir="1" aria-label="Increase pressure">+</button>
           <span class="unit">atm</span>
         </div>
+        <input type="range" id="pressureHeldSlider" min="0.5" max="3" step="0.05" value="1" aria-label="Pressure slider" />
       </div>
 
-      <div class="volume-read">
-        <span>Volume</span>
-        <strong id="volumeLabel">8.00 L</strong>
+      <div class="volume-read" id="volumeWrap">
+        <div class="volume-top">
+          <span>Volume</span>
+          <strong id="volumeLabel">8.00 L</strong>
+        </div>
+        <input type="range" id="volumeSlider" min="0.5" max="24" step="0.05" value="8" aria-label="Volume slider" />
       </div>
 
       <label class="check hidden" id="compareWrap">
@@ -160,6 +182,6 @@
       <p class="hint" id="legendNote">Particle colour shows speed. Blue is slower. Red is faster.</p>
     </aside>
   </main>
-  <script src="app.js?v=19"></script>
+  <script src="app.js?v=30"></script>
 </body>
 </html>
