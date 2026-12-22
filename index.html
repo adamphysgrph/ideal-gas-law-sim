@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ideal Gas Lab</title>
+  <link rel="stylesheet" href="styles.css?v=16" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2317202b'/><circle cx='11' cy='13' r='3' fill='%2348c4d2'/><circle cx='21' cy='11' r='3' fill='%23e8d040'/><circle cx='16' cy='21' r='3' fill='%23e84048'/></svg>" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">AP Chemistry</p>
+      <h1>Ideal Gas Lab</h1>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="pauseBtn" class="btn">Pause</button>
+      <button type="button" id="resetBtn" class="btn">Reset</button>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="Simulations">
+    <button type="button" class="tab active" data-tab="laws">Gas laws</button>
+    <button type="button" class="tab" data-tab="speeds">Particle speeds</button>
+    <button type="button" class="tab" data-tab="dalton">Partial pressures</button>
+    <button type="button" class="tab" data-tab="graham">Effusion</button>
+    <button type="button" class="tab" data-tab="real">Real gases</button>
+  </nav>
+
+  <nav class="modes" id="lawModes" aria-label="Gas laws">
+    <button type="button" class="mode active" data-mode="boyle">Boyle’s law</button>
+    <button type="button" class="mode" data-mode="charles">Charles’s law</button>
+    <button type="button" class="mode" data-mode="gaylussac">Gay-Lussac’s law</button>
+    <button type="button" class="mode" data-mode="avogadro">Avogadro’s law</button>
+    <button type="button" class="mode" data-mode="explore">Ideal gas law</button>
+  </nav>
+
+  <main class="layout">
+    <section class="stage">
+      <div class="intro">
+        <h2 id="lawTitle">Boyle’s law</h2>
+        <p id="lawEquation" class="equation"></p>
+        <p id="lawProportion" class="proportion"></p>
+        <p id="lawStatement"></p>
+        <p id="lawHint" class="hint"></p>
+      </div>
+
+      <div class="lab-row">
+        <div class="sim-col">
+          <canvas id="chamber" width="960" height="420" aria-label="Gas simulation. Drag the piston to change volume."></canvas>
+          <p id="chamberCaption" class="hint"></p>
+        </div>
+        <article class="chart-card relation-graph">
+          <div class="chart-head">
+            <h2 id="chartMainTitle">Pressure versus volume</h2>
+            <button type="button" id="clearBtn" class="btn btn-small">Clear graph</button>
+          </div>
+          <canvas id="chartMain" width="640" height="260"></canvas>
+          <p id="graphRelation" class="hint"></p>
+        </article>
+      </div>
+
+      <div class="readouts" id="readouts"></div>
+      <p id="invariantNote" class="invariant"></p>
+
+      <article class="chart-card" id="boltzmannCard">
+        <div class="chart-head">
+          <h2 id="boltzmannTitle">Speed distribution</h2>
+        </div>
+        <canvas id="chartBoltzmann" width="640" height="260"></canvas>
+        <p class="hint" id="boltzmannNote"></p>
+      </article>
+    </section>
+
+    <aside class="panel controls">
+      <h2>Sample</h2>
+      <label>Gas
+        <select id="molecule"></select>
+      </label>
+      <p id="massNote" class="hint"></p>
+
+      <label class="check" id="mixtureWrap">
+        <input type="checkbox" id="mixtureToggle" />
+        Add a second gas
+      </label>
+      <label id="mixtureControls" class="hidden">Second gas
+        <select id="moleculeB"></select>
+      </label>
+
+      <h2>Conditions</h2>
+      <p id="heldNote" class="hint"></p>
+
+      <div class="stepper" id="tempWrap">
+        <span>Temperature</span>
+        <div class="step-row">
+          <button type="button" class="step" data-target="temp" data-dir="-1" aria-label="Decrease temperature">−</button>
+          <input type="number" id="tempNum" min="150" max="700" step="1" value="298" inputmode="numeric" />
+          <button type="button" class="step" data-target="temp" data-dir="1" aria-label="Increase temperature">+</button>
+          <span class="unit">K</span>
+        </div>
+        <input type="range" id="tempSlider" min="150" max="700" step="1" value="298" aria-label="Temperature slider" />
+        <span id="tempC" class="hint">25 °C</span>
+      </div>
+
+      <div class="stepper" id="amountWrap">
+        <span id="amountLabel">Amount</span>
+        <div class="step-row">
+          <button type="button" class="step" data-target="amount" data-dir="-1" aria-label="Decrease amount">−</button>
+          <input type="number" id="amountNum" min="0.10" max="1.00" step="0.10" value="0.50" />
+          <button type="button" class="step" data-target="amount" data-dir="1" aria-label="Increase amount">+</button>
+          <span class="unit">mol</span>
+        </div>
+      </div>
+
+      <div class="stepper hidden" id="amountBWrap">
+        <span>Amount of second gas</span>
+        <div class="step-row">
+          <button type="button" class="step" data-target="amountB" data-dir="-1" aria-label="Decrease second amount">−</button>
+          <input type="number" id="amountBNum" min="0.10" max="1.00" step="0.10" value="0.40" />
+          <button type="button" class="step" data-target="amountB" data-dir="1" aria-label="Increase second amount">+</button>
+          <span class="unit">mol</span>
+        </div>
+      </div>
+
+      <div class="stepper hidden" id="pressureHeldWrap">
+        <span>Pressure</span>
+        <div class="step-row">
+          <button type="button" class="step" data-target="pressure" data-dir="-1" aria-label="Decrease pressure">−</button>
+          <input type="number" id="pressureHeldNum" min="0.50" max="3.00" step="0.25" value="1.00" />
+          <button type="button" class="step" data-target="pressure" data-dir="1" aria-label="Increase pressure">+</button>
+          <span class="unit">atm</span>
+        </div>
+      </div>
+
+      <div class="volume-read">
+        <span>Volume</span>
+        <strong id="volumeLabel">8.00 L</strong>
+      </div>
+
+      <label class="check hidden" id="compareWrap">
+        <input type="checkbox" id="compareToggle" />
+        Compare two temperatures
+      </label>
+
+      <div class="stepper hidden" id="tempBWrap">
+        <span>Second temperature</span>
+        <div class="step-row">
+          <button type="button" class="step" data-target="tempB" data-dir="-1" aria-label="Decrease second temperature">−</button>
+          <input type="number" id="tempBNum" min="150" max="700" step="1" value="600" inputmode="numeric" />
+          <button type="button" class="step" data-target="tempB" data-dir="1" aria-label="Increase second temperature">+</button>
+          <span class="unit">K</span>
+        </div>
+        <input type="range" id="tempBSlider" min="150" max="700" step="1" value="600" aria-label="Second temperature slider" />
+      </div>
+
+      <div class="legend" id="speedLegend" aria-hidden="true">
+        <div class="legend-bar"></div>
+        <div class="legend-labels"><span>Slow</span><span>Fast</span></div>
+      </div>
+      <p class="hint" id="legendNote">Particle colour shows speed. Blue is slower. Red is faster.</p>
+    </aside>
+  </main>
+  <script src="app.js?v=19"></script>
+</body>
+</html>
