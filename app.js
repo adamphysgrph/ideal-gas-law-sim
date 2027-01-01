@@ -2,10 +2,19 @@
   const R = 0.08205746;
   const R_SI = 8.314462618;
   const SPEED_MAX = 2800;
-  const V_MIN = 0.5;
-  const V_MAX = 24;
-  const REAL_VMIN = 0.15;
-  const REAL_VMAX = 8;
+  const V_MIN = 4;
+  const V_MAX = 10;
+  const N_MIN = 0.3;
+  const N_MAX = 0.8;
+  const T_MIN = 200;
+  const T_MAX = 500;
+  const PHELD_MIN = 1;
+  const PHELD_MAX = 2;
+  const REAL_VMIN = 0.3;
+  const REAL_VMAX = 0.9;
+  const DEFAULT_T = 300;
+  const DEFAULT_N = 0.5;
+  const DEFAULT_V = 6;
 
   const MOLECULES = [
     { id: "H2", name: "Hydrogen", formula: "H₂", mass: 2.016, radius: 2.9, a: 0.244, b: 0.0266 },
@@ -21,10 +30,10 @@
   const byId = (id) => MOLECULES.find((m) => m.id === id) || MOLECULES[4];
 
   const IDEAL_VARS = {
-    P: { name: "Pressure", unit: "atm", min: 0.2, max: 8, step: 0.05, digits: 2 },
-    V: { name: "Volume", unit: "L", min: V_MIN, max: V_MAX, step: 0.05, digits: 2 },
-    n: { name: "Amount", unit: "mol", min: 0.1, max: 1, step: 0.01, digits: 2 },
-    T: { name: "Temperature", unit: "K", min: 150, max: 700, step: 1, digits: 0 },
+    P: { name: "Pressure", unit: "atm", min: 1.5, max: 3, step: 0.01, digits: 2 },
+    V: { name: "Volume", unit: "L", min: V_MIN, max: V_MAX, step: 0.01, digits: 2 },
+    n: { name: "Amount", unit: "mol", min: N_MIN, max: N_MAX, step: 0.01, digits: 2 },
+    T: { name: "Temperature", unit: "K", min: T_MIN, max: T_MAX, step: 1, digits: 0 },
   };
   const IDEAL_ORDER = ["P", "V", "n", "T"];
   const IDEAL_FORMULA = { P: "P = nRT / V", V: "V = nRT / P", n: "n = PV / RT", T: "T = PV / nR" };
@@ -37,10 +46,10 @@
     molecule: "N2",
     moleculeB: "H2",
     mixture: false,
-    T: 298,
-    TB: 600,
-    V: 8,
-    n: 0.5,
+    T: DEFAULT_T,
+    TB: 450,
+    V: DEFAULT_V,
+    n: DEFAULT_N,
     nB: 0.4,
     Pheld: 1,
     P: 1.53,
@@ -57,14 +66,10 @@
     b: { particles: [], hist: new Float64Array(24) },
   };
 
-  const effusion = {
-    countA: 0,
-    countB: 0,
-    started: 0,
-    history: [],
-    lastSample: 0,
-    key: "",
-  };
+  const EFFUSION_COUNT = 50;
+  const EFFUSION_TIME = 20;
+  const GAS_COLORS = ["#3ec6b0", "#e0b15a"];
+  const effusion = { time: 0, done: false, lanes: [], size: "", boxes: [] };
 
   let layout = { left: 36, maxW: 500, box: null };
 
@@ -100,6 +105,7 @@
     pauseBtn: document.getElementById("pauseBtn"),
     resetBtn: document.getElementById("resetBtn"),
     clearBtn: document.getElementById("clearBtn"),
+    effusionRestart: document.getElementById("effusionRestart"),
     chamber: document.getElementById("chamber"),
     chamberCaption: document.getElementById("chamberCaption"),
     readouts: document.getElementById("readouts"),
@@ -164,7 +170,21 @@
 
   function volumeRange() {
     if (state.tab === "real") return { min: REAL_VMIN, max: REAL_VMAX };
+    if (state.tab === "laws" && state.mode === "charles") {
+      return { min: (state.n * R * T_MIN) / state.Pheld, max: (state.n * R * T_MAX) / state.Pheld };
+    }
+    if (state.tab === "laws" && state.mode === "avogadro") {
+      return { min: (N_MIN * R * state.T) / PHELD_MAX, max: (N_MAX * R * state.T) / PHELD_MIN };
+    }
+    if (isIdealExplorer() && state.solveFor === "V") return idealSpan(state.idealX, "V", idealVals());
     return { min: V_MIN, max: V_MAX };
+  }
+
+  function idealSpan(xName, yName, vals) {
+    const cfg = IDEAL_VARS[xName];
+    const a = solveIdeal(yName, { ...vals, [xName]: cfg.min });
+    const b = solveIdeal(yName, { ...vals, [xName]: cfg.max });
+    return { min: Math.min(a, b), max: Math.max(a, b) };
   }
 
   function idealPressure(n, V, T) {
@@ -226,16 +246,8 @@
     const input = Number(raw);
     if (!Number.isFinite(input)) return;
     const s = state.solveFor;
-    const sCfg = IDEAL_VARS[s];
     const before = idealVals();
     const vals = { ...before, [name]: clamp(input, cfg.min, cfg.max) };
-    let limited = false;
-    const solved = solveIdeal(s, vals);
-    if (solved < sCfg.min || solved > sCfg.max) {
-      limited = true;
-      vals[s] = clamp(solved, sCfg.min, sCfg.max);
-      vals[name] = clamp(solveIdeal(name, vals), cfg.min, cfg.max);
-    }
     vals[s] = solveIdeal(s, vals);
     if (state.idealX !== name) {
       state.idealX = name;
@@ -246,29 +258,31 @@
     state.V = vals.V;
     state.n = vals.n;
     state.T = vals.T;
-    describeIdealChange(name, before, vals, limited);
+    describeIdealChange(name, before, vals);
     recordPoint();
   }
 
-  function describeIdealChange(name, before, after, limited) {
+  function describeIdealChange(name, before, after) {
     const s = state.solveFor;
     const fx = after[name] / before[name];
-    if (!(Math.abs(fx - 1) > 1e-6)) {
-      if (limited) state.idealMessage = `${s} has reached its limit, so ${name} cannot change further in that direction.`;
-      return;
-    }
+    if (!(Math.abs(fx - 1) > 1e-6)) return;
     const fs = after[s] / before[s];
     const dir = (f) => (f > 1 ? "went up" : "went down");
     const kind = isInverse(name, s) ? "opposite ways (inverse)" : "the same way (direct)";
-    let text = `${name} ${dir(fx)} (×${fx.toFixed(2)}), so ${s} ${dir(fs)} (×${fs.toFixed(2)}). ${name} and ${s} change ${kind}.`;
-    if (limited) text += ` ${s} hit its limit.`;
-    state.idealMessage = text;
+    state.idealMessage = `${name} ${dir(fx)} (×${fx.toFixed(2)}), so ${s} ${dir(fs)} (×${fs.toFixed(2)}). ${name} and ${s} change ${kind}.`;
   }
 
   function setSolveFor(name) {
     if (!IDEAL_VARS[name] || name === state.solveFor) return;
     state.solveFor = name;
     state.idealX = IDEAL_DEFAULT_X[name];
+    const vals = idealVals();
+    for (const k of IDEAL_ORDER) {
+      if (k !== name) vals[k] = clamp(vals[k], IDEAL_VARS[k].min, IDEAL_VARS[k].max);
+    }
+    vals[name] = solveIdeal(name, vals);
+    if (vals.T !== state.T) rescaleTemperature(chambers.a.particles, state.T, vals.T);
+    Object.assign(state, vals);
     state.records = [];
     state.idealMessage = `Now calculating ${IDEAL_VARS[name].name.toLowerCase()}. Change one of the other variables.`;
     recordPoint();
@@ -284,18 +298,16 @@
 
   function volumeToWidth(V, maxW) {
     const range = volumeRange();
-    const t = clamp((V - range.min) / (range.max - range.min), 0, 1);
-    return maxW * (0.08 + 0.92 * t);
+    return maxW * clamp(V / range.max, 0, 1);
   }
 
   function widthToVolume(w, maxW) {
     const range = volumeRange();
-    const t = (w / maxW - 0.08) / 0.92;
-    return clamp(range.min + t * (range.max - range.min), range.min, range.max);
+    return clamp((w / maxW) * range.max, range.min, range.max);
   }
 
   function particleCount(n) {
-    return clamp(Math.round(n * 70), 10, 90);
+    return clamp(Math.round(n * 90), 10, 120);
   }
 
   function spawn(box, T, mol, species) {
@@ -404,24 +416,101 @@
     return boxes;
   }
 
-  function effusionBoxes(width, height) {
-    const padL = 18;
-    const padR = 28;
-    const padT = 34;
-    const padB = 18;
-    const gap = 22;
-    const w = Math.max(90, (width - padL - padR - gap) / 2);
-    const h = height - padT - padB;
-    layout = { left: padL, maxW: w, box: null };
-    return [
-      { x: padL, y: padT, w, h, T: state.T, key: "a" },
-      { x: padL + w + gap, y: padT, w, h, T: state.T, key: "b" },
-    ];
+  function effusionLanes(width, height) {
+    const pad = 16;
+    const head = 28;
+    const gap = 12;
+    const totalW = Math.max(200, width - pad * 2);
+    const laneH = Math.max(60, (height - pad * 2 - head * 2 - gap) / 2);
+    const srcW = Math.round(totalW * 0.58);
+    layout = { left: pad, maxW: srcW, box: null };
+    return [0, 1].map((i) => {
+      const y = pad + head + i * (laneH + head + gap);
+      const src = { x: pad, y, w: srcW, h: laneH, T: state.T };
+      const out = { x: pad + srcW, y, w: totalW - srcW, h: laneH, T: state.T };
+      const mid = y + laneH / 2;
+      const half = Math.max(14, laneH * 0.2);
+      return { src, out, hole: { top: mid - half, bottom: mid + half } };
+    });
   }
 
-  function holeRange(box) {
-    const mid = box.y + box.h / 2;
-    return { top: mid - 30, bottom: mid + 30 };
+  function effusionRadius(mol) {
+    return 2.6 + Math.cbrt(mol.mass) * 0.75;
+  }
+
+  function setupEffusion(lanes, size) {
+    const mols = [byId(state.molecule), secondGas()];
+    effusion.time = 0;
+    effusion.done = false;
+    effusion.size = size;
+    effusion.boxes = lanes;
+    effusion.lanes = mols.map((mol, i) => {
+      const inside = [];
+      const src = lanes[i].src;
+      for (let k = 0; k < EFFUSION_COUNT; k++) {
+        const p = spawn(src, state.T, mol, i ? "B" : "A");
+        p.r = effusionRadius(mol);
+        p.x = src.x + p.r + Math.random() * src.w * 0.85;
+        containInBox(p, src);
+        inside.push(p);
+      }
+      return { mol, color: GAS_COLORS[i], inside, outside: [], flash: 0 };
+    });
+  }
+
+  function resizeEffusion(lanes, size) {
+    const move = (list, from, to) => {
+      for (const p of list) {
+        p.x = to.x + ((p.x - from.x) / from.w) * to.w;
+        p.y = to.y + ((p.y - from.y) / from.h) * to.h;
+        containInBox(p, to);
+      }
+    };
+    effusion.lanes.forEach((lane, i) => {
+      move(lane.inside, effusion.boxes[i].src, lanes[i].src);
+      move(lane.outside, effusion.boxes[i].out, lanes[i].out);
+    });
+    effusion.size = size;
+    effusion.boxes = lanes;
+  }
+
+  function stepEffusion(lanes, dt) {
+    const lightest = Math.min(...effusion.lanes.map((l) => l.mol.mass));
+    const visual = 170 / vAvg(DEFAULT_T, lightest);
+    effusion.time = Math.min(EFFUSION_TIME, effusion.time + dt);
+    effusion.lanes.forEach((lane, i) => {
+      const { src, out, hole } = lanes[i];
+      const wall = src.x + src.w;
+      for (let k = lane.inside.length - 1; k >= 0; k--) {
+        const p = lane.inside[k];
+        p.x += p.vx * visual * dt;
+        p.y += p.vy * visual * dt;
+        if (p.x > wall - p.r && p.vx > 0 && p.y > hole.top && p.y < hole.bottom) {
+          lane.outside.push(p);
+          const fresh = spawn(src, state.T, lane.mol, p.species);
+          fresh.r = p.r;
+          fresh.x = src.x + fresh.r + Math.random() * src.w * 0.85;
+          fresh.fade = 0;
+          containInBox(fresh, src);
+          lane.inside[k] = fresh;
+          lane.flash = 1;
+          continue;
+        }
+        if (p.fade < 1) p.fade = Math.min(1, p.fade + dt * 2);
+        containInBox(p, src);
+      }
+      for (const p of lane.outside) {
+        p.x += p.vx * visual * 0.45 * dt;
+        p.y += p.vy * visual * 0.45 * dt;
+        if (p.x < out.x + p.r && p.vx > 0) {
+          p.y = clamp(p.y, out.y + p.r, out.y + out.h - p.r);
+          continue;
+        }
+        containInBox(p, out);
+      }
+      lane.flash = Math.max(0, lane.flash - dt * 3);
+    });
+    if (effusion.time >= EFFUSION_TIME) effusion.done = true;
   }
 
   function collide(particles) {
@@ -477,13 +566,12 @@
     p.y = clamp(p.y, top, Math.max(top, bottom));
   }
 
-  function stepParticles(particles, box, dt, escapeKey) {
-    const visual = escapeKey ? 0.55 : 0.22;
+  function stepParticles(particles, box, dt) {
+    const visual = 0.22;
     let maxSpeed = 1;
     for (const p of particles) maxSpeed = Math.max(maxSpeed, Math.hypot(p.vx, p.vy));
     const steps = clamp(Math.ceil((maxSpeed * visual * dt) / 3.5), 1, 10);
     const h = dt / steps;
-    const hole = escapeKey ? holeRange(box) : null;
 
     for (let s = 0; s < steps; s++) {
       for (const p of particles) {
@@ -491,17 +579,7 @@
         p.y += p.vy * visual * h;
       }
       collide(particles);
-      for (const p of particles) {
-        const right = box.x + box.w - p.r;
-        const inHole = hole && p.x > right && p.y > hole.top && p.y < hole.bottom && p.vx > 0;
-        if (inHole) {
-          p.x = box.x + p.r + 4 + Math.random() * Math.max(8, box.w * 0.45);
-          p.y = box.y + p.r + 2 + Math.random() * Math.max(4, box.h - 2 * p.r - 4);
-          if (escapeKey === "a") effusion.countA++;
-          else effusion.countB++;
-        }
-        containInBox(p, box);
-      }
+      for (const p of particles) containInBox(p, box);
     }
 
     for (const p of particles) {
@@ -591,7 +669,7 @@
     ctx.fillRect(0, 0, w, h);
 
     boxes.forEach((box, index) => {
-      const heat = clamp((box.T - 150) / 550, 0, 1);
+      const heat = clamp((box.T - T_MIN) / (T_MAX - T_MIN), 0, 1);
       ctx.fillStyle = `rgba(${36 + heat * 60}, ${64 - heat * 16}, ${96 - heat * 40}, 0.45)`;
       ctx.fillRect(box.x, box.y, box.w, box.h);
       ctx.strokeStyle = "#9eb0be";
@@ -612,39 +690,88 @@
     });
   }
 
-  function drawEffusion(boxes) {
+  function drawEffusion(lanes) {
     const { ctx, w, h } = fitCanvas(el.chamber);
     ctx.fillStyle = "#12202b";
     ctx.fillRect(0, 0, w, h);
-    const mols = [byId(state.molecule), secondGas()];
-    const counts = [effusion.countA, effusion.countB];
-    boxes.forEach((box, index) => {
+    const lightest = Math.min(...effusion.lanes.map((l) => l.mol.mass));
+    effusion.lanes.forEach((lane, i) => {
+      const { src, out, hole } = lanes[i];
+      const wall = src.x + src.w;
+      const mol = lane.mol;
+
+      ctx.fillStyle = lane.color;
+      ctx.beginPath();
+      ctx.arc(src.x + 6, src.y - 13, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e7eef4";
+      ctx.font = "600 13px Segoe UI, sans-serif";
+      const title = `${mol.formula}  ${mol.name}`;
+      ctx.fillText(title, src.x + 18, src.y - 9);
+      const tw = ctx.measureText(title).width;
+      ctx.font = "12px Segoe UI, sans-serif";
+      ctx.fillStyle = "#9fb0be";
+      ctx.fillText(`${mol.mass.toFixed(1)} g/mol · ${mol.mass === lightest ? "lighter" : "heavier"}`, src.x + 28 + tw, src.y - 9);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = lane.color;
+      ctx.font = "600 13px Segoe UI, sans-serif";
+      ctx.fillText(`${lane.outside.length} escaped`, out.x + out.w, src.y - 9);
+      ctx.textAlign = "left";
+
       ctx.fillStyle = "rgba(40, 68, 92, 0.55)";
-      ctx.fillRect(box.x, box.y, box.w, box.h);
+      ctx.fillRect(src.x, src.y, src.w, src.h);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
+      ctx.fillRect(out.x, out.y, out.w, out.h);
+
+      ctx.strokeStyle = "#3a4f60";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(wall, out.y);
+      ctx.lineTo(out.x + out.w, out.y);
+      ctx.lineTo(out.x + out.w, out.y + out.h);
+      ctx.lineTo(wall, out.y + out.h);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
       ctx.strokeStyle = "#9eb0be";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(box.x, box.y);
-      ctx.lineTo(box.x + box.w, box.y);
-      ctx.lineTo(box.x + box.w, box.y + box.h);
-      ctx.lineTo(box.x, box.y + box.h);
-      ctx.closePath();
+      ctx.moveTo(wall, hole.top);
+      ctx.lineTo(wall, src.y);
+      ctx.lineTo(src.x, src.y);
+      ctx.lineTo(src.x, src.y + src.h);
+      ctx.lineTo(wall, src.y + src.h);
+      ctx.lineTo(wall, hole.bottom);
       ctx.stroke();
-      const hole = holeRange(box);
-      ctx.strokeStyle = "#9eb0be";
-      ctx.beginPath();
-      ctx.moveTo(box.x + box.w, box.y);
-      ctx.lineTo(box.x + box.w, hole.top);
-      ctx.moveTo(box.x + box.w, hole.bottom);
-      ctx.lineTo(box.x + box.w, box.y + box.h);
-      ctx.stroke();
-      ctx.fillStyle = "#d7a24a";
-      ctx.fillRect(box.x + box.w + 2, hole.top, 8, hole.bottom - hole.top);
-      const particles = index === 0 ? chambers.a.particles : chambers.b.particles;
-      drawParticles(ctx, particles, false);
-      ctx.fillStyle = "#e7eef4";
-      ctx.font = "13px Segoe UI, sans-serif";
-      ctx.fillText(`${mols[index].formula}   escaped ${counts[index]}`, box.x + 8, box.y - 12);
+
+      ctx.globalAlpha = 0.15 + lane.flash * 0.4;
+      ctx.fillStyle = lane.color;
+      ctx.fillRect(wall - 2, hole.top, 4, hole.bottom - hole.top);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = lane.flash > 0 ? lane.color : "#e7eef4";
+      ctx.fillRect(wall - 3, hole.top - 4, 6, 4);
+      ctx.fillRect(wall - 3, hole.bottom, 6, 4);
+
+      ctx.fillStyle = "#9fb0be";
+      ctx.font = "11px Segoe UI, sans-serif";
+      ctx.fillText("hole →", wall + 8, hole.top - 6);
+
+      ctx.fillStyle = lane.color;
+      for (const p of lane.inside) {
+        ctx.globalAlpha = p.fade ?? 1;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 0.7;
+      for (const p of lane.outside) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     });
   }
 
@@ -654,6 +781,15 @@
     const n = value / exp;
     const nice = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((s) => n <= s + 1e-9);
     return nice * exp;
+  }
+
+  function fitWindow(lo, hi) {
+    const raw = (hi - lo) / 4;
+    const exp = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 2.5, 5, 10].map((s) => s * exp).find((s) => s >= raw * 0.8);
+    const yMin = Math.max(0, Math.floor((lo - step * 0.25) / step) * step);
+    const yMax = Math.ceil((hi + step * 0.25) / step) * step;
+    return { yMin, yMax, yStep: step };
   }
 
   function tickDivisions(range) {
@@ -686,7 +822,7 @@
     ctx.strokeStyle = "#2a3d4c";
     ctx.fillStyle = "#b7c6d2";
     ctx.font = "11px Segoe UI, sans-serif";
-    const yDiv = tickDivisions(yMax - spec.yMin);
+    const yDiv = spec.yStep ? Math.round((yMax - spec.yMin) / spec.yStep) : tickDivisions(yMax - spec.yMin);
     for (let i = 0; i <= yDiv; i++) {
       const y = spec.yMin + ((yMax - spec.yMin) * i) / yDiv;
       const py = Y(y);
@@ -826,24 +962,30 @@
     const byAmount = state.tab === "laws" && state.mode === "avogadro";
     const gasChanged = ref && ref.molecule !== state.molecule;
     const amountChanged = byAmount && ref && Math.abs(ref.n - d.n) > 0.005;
-    const refChanged = ref && (Math.round(ref.T) !== Math.round(T) || gasChanged || amountChanged);
+    const race = state.tab === "graham";
+    const refChanged = !race && ref && (Math.round(ref.T) !== Math.round(T) || gasChanged || amountChanged);
     const showGas = gasChanged || state.tab === "graham" || state.mixture;
     const name = (m, temp, n) => {
       if (byAmount) return showGas ? `${m.formula}, ${n.toFixed(2)} mol` : `${n.toFixed(2)} mol`;
       return showGas ? `${m.formula}, ${Math.round(temp)} K` : `${Math.round(temp)} K`;
     };
-    if (refChanged) curves.push({ T: ref.T, mass: refMol.mass, scale: byAmount ? ref.n : 1, color: "#9fb3c2", dash: [6, 5], label: `Before: ${name(refMol, ref.T, ref.n)}` });
-    if (state.tab === "graham" || state.mixture) curves.push({ T, mass: other.mass, color: "#d7a0ff", label: `${other.formula}, ${Math.round(T)} K` });
+    if (refChanged) curves.push({ T: ref.T, mass: refMol.mass, scale: byAmount ? ref.n / N_MAX : 1, color: "#9fb3c2", dash: [6, 5], label: `Before: ${name(refMol, ref.T, ref.n)}` });
+    if (race) curves.push({ T, mass: other.mass, color: GAS_COLORS[1], label: other.formula });
+    else if (state.mixture) curves.push({ T, mass: other.mass, color: "#d7a0ff", label: `${other.formula}, ${Math.round(T)} K` });
     if (state.tab === "speeds" && state.compare) curves.push({ T: state.TB, mass: mol.mass, color: "#f08c30", label: `${Math.round(state.TB)} K` });
-    const main = { T, mass: mol.mass, scale: byAmount ? d.n : 1, color: "#ffffff", label: refChanged ? `Now: ${name(mol, T, d.n)}` : name(mol, T, d.n) };
+    const main = race
+      ? { T, mass: mol.mass, scale: 1, color: GAS_COLORS[0], label: mol.formula }
+      : { T, mass: mol.mass, scale: byAmount ? d.n / N_MAX : 1, color: "#ffffff", label: refChanged ? `Now: ${name(mol, T, d.n)}` : name(mol, T, d.n) };
 
     const all = [main, ...curves];
     const masses = all.map((c) => c.mass);
-    const xMax = vMp(700, Math.min(...masses)) * 2.6;
+    const temps = all.map((c) => c.T);
+    const xMax = vMp(race ? T : Math.max(T_MAX, ...temps), Math.min(...masses)) * (race ? 2.3 : 2.6);
     const heaviest = Math.max(...masses);
-    const yMax = byAmount
+    const coldest = Math.min(T_MIN, ...temps);
+    const yMax = byAmount || race
       ? Math.max(...all.map((c) => mb(vMp(c.T, c.mass), c.T, c.mass))) * 1.12
-      : mb(vMp(150, heaviest), 150, heaviest) * 1.12;
+      : mb(vMp(coldest, heaviest), coldest, heaviest) * 1.12;
 
     const pad = { l: 30, r: 14, t: 26, b: 28 };
     const plotW = w - pad.l - pad.r;
@@ -866,12 +1008,22 @@
     for (const pt of mainPts) ctx.lineTo(X(pt.x), Y(pt.y));
     ctx.lineTo(X(xMax), base);
     ctx.closePath();
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = grad;
+    ctx.globalAlpha = race ? 0.22 : 0.5;
+    ctx.fillStyle = race ? main.color : grad;
     ctx.fill();
+    if (race) {
+      const c = curves[0];
+      ctx.beginPath();
+      ctx.moveTo(X(0), base);
+      for (const pt of curvePts(c)) ctx.lineTo(X(pt.x), Y(pt.y));
+      ctx.lineTo(X(xMax), base);
+      ctx.closePath();
+      ctx.fillStyle = c.color;
+      ctx.fill();
+    }
     ctx.globalAlpha = 1;
 
-    ctx.lineWidth = 2;
+    ctx.lineWidth = race ? 2.6 : 2;
     for (const c of curves) {
       ctx.strokeStyle = c.color;
       ctx.setLineDash(c.dash || []);
@@ -882,15 +1034,29 @@
     ctx.lineWidth = 2.6;
     strokeCurve(mainPts);
 
-    const mp = vMp(T, mol.mass);
-    const px = X(mp);
-    const py = Y(mb(mp, T, mol.mass) * main.scale);
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(px, py, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.font = "12px Segoe UI, sans-serif";
-    ctx.fillText("most common speed", px + 8, Math.max(pad.t + 4, py - 6));
+    if (race) {
+      ctx.font = "600 13px Segoe UI, sans-serif";
+      for (const c of all) {
+        const v = vMp(c.T, c.mass);
+        const cx = X(v);
+        const cy = Y(mb(v, c.T, c.mass));
+        ctx.fillStyle = c.color;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillText(c.label, cx + 8, Math.max(pad.t + 4, cy - 6));
+      }
+    } else {
+      const mp = vMp(T, mol.mass);
+      const px = X(mp);
+      const py = Y(mb(mp, T, mol.mass) * main.scale);
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px, py, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "12px Segoe UI, sans-serif";
+      ctx.fillText("most common speed", px + 8, Math.max(pad.t + 4, py - 6));
+    }
 
     ctx.strokeStyle = "#8aa0b0";
     ctx.lineWidth = 1;
@@ -963,10 +1129,10 @@
     if (state.tab === "speeds") {
       el.chartMainTitle.textContent = "Average speed vs. temperature";
       drawChart(el.chartMain, {
-        xMin: 100, xMax: 720, yMin: 0, yMax: niceMax(vAvg(700, mol.mass) * 1.1),
+        xMin: T_MIN, xMax: T_MAX, yMin: 0, yMax: niceMax(vAvg(T_MAX, mol.mass)),
         xLabel: "Temperature (K)", yLabel: "Average speed (m/s)",
         series: [
-          { type: "line", color: "#3ec6b0", data: sampleCurve((T) => vAvg(T, mol.mass), 150, 700, 40) },
+          { type: "line", color: "#3ec6b0", data: sampleCurve((T) => vAvg(T, mol.mass), T_MIN, T_MAX, 40) },
           { type: "points", color: "#e0b15a", data: records.map((r) => ({ x: r.x, y: r.y })) },
         ],
         marker: { x: d.T, y: vAvg(d.T, mol.mass) },
@@ -981,16 +1147,16 @@
       const xCfg = IDEAL_VARS[xName];
       const yCfg = IDEAL_VARS[yName];
       const vals = idealVals();
-      const curve = sampleCurve((x) => solveIdeal(yName, { ...vals, [xName]: x }), xCfg.min, xCfg.max, 80);
-      let peak = 0;
-      for (const pt of curve) peak = Math.max(peak, pt.y);
       const inverse = isInverse(xName, yName);
+      const x0 = inverse ? xCfg.min : 0;
+      const curve = sampleCurve((x) => solveIdeal(yName, { ...vals, [xName]: x }), x0, xCfg.max, 80);
+      const span = idealSpan(xName, yName, vals);
       el.chartMainTitle.textContent = `${yCfg.name} vs. ${xCfg.name.toLowerCase()}`;
       el.graphRelation.textContent = inverse
         ? `${xName} up → ${yName} down. Double ${xName} and ${yName} is cut in half.`
         : `${xName} up → ${yName} up. Double ${xName} and ${yName} doubles.`;
       drawChart(el.chartMain, {
-        xMin: 0, xMax: xCfg.max, yMin: 0, yMax: niceMax(Math.min(peak, yCfg.max) * 1.05),
+        xMin: x0, xMax: xCfg.max, ...(inverse ? fitWindow(span.min, span.max) : { yMin: 0, yMax: niceMax(span.max) }),
         xLabel: `${xCfg.name} (${xCfg.unit})`, yLabel: `${yCfg.name} (${yCfg.unit})`,
         series: [
           { type: "line", color: "#3ec6b0", data: curve },
@@ -1002,7 +1168,7 @@
       el.chartMainTitle.textContent = "Pressure vs. volume";
       const curve = sampleCurve((V) => (d.n * R * d.T) / V, V_MIN, V_MAX, 70);
       drawChart(el.chartMain, {
-        xMin: 0, xMax: V_MAX, yMin: 0, yMax: niceMax((d.n * R * d.T) / V_MIN),
+        xMin: V_MIN, xMax: V_MAX, ...fitWindow((d.n * R * d.T) / V_MAX, (d.n * R * d.T) / V_MIN),
         xLabel: "Volume (L)", yLabel: "Pressure (atm)",
         series: [
           { type: "line", color: "#3ec6b0", data: curve },
@@ -1013,10 +1179,10 @@
     } else if (state.mode === "charles") {
       el.chartMainTitle.textContent = "Volume vs. temperature";
       drawChart(el.chartMain, {
-        xMin: 0, xMax: 720, yMin: 0, yMax: niceMax((d.n * R * 700) / d.P),
+        xMin: 0, xMax: T_MAX, yMin: 0, yMax: niceMax((d.n * R * T_MAX) / d.P),
         xLabel: "Temperature (K)", yLabel: "Volume (L)",
         series: [
-          { type: "line", color: "#3ec6b0", data: sampleCurve((T) => (d.n * R * T) / d.P, 0, 700, 50) },
+          { type: "line", color: "#3ec6b0", data: sampleCurve((T) => (d.n * R * T) / d.P, 0, T_MAX, 50) },
           { type: "points", color: "#e0b15a", data: records.map((r) => ({ x: r.x, y: r.y })) },
         ],
         marker: { x: d.T, y: d.V },
@@ -1024,10 +1190,10 @@
     } else if (state.mode === "gaylussac") {
       el.chartMainTitle.textContent = "Pressure vs. temperature";
       drawChart(el.chartMain, {
-        xMin: 0, xMax: 720, yMin: 0, yMax: niceMax((d.n * R * 700) / d.V),
+        xMin: 0, xMax: T_MAX, yMin: 0, yMax: niceMax((d.n * R * T_MAX) / d.V),
         xLabel: "Temperature (K)", yLabel: "Pressure (atm)",
         series: [
-          { type: "line", color: "#3ec6b0", data: sampleCurve((T) => (d.n * R * T) / d.V, 0, 700, 50) },
+          { type: "line", color: "#3ec6b0", data: sampleCurve((T) => (d.n * R * T) / d.V, 0, T_MAX, 50) },
           { type: "points", color: "#e0b15a", data: records.map((r) => ({ x: r.x, y: r.y })) },
         ],
         marker: { x: d.T, y: d.P },
@@ -1035,10 +1201,10 @@
     } else if (state.mode === "avogadro") {
       el.chartMainTitle.textContent = "Volume vs. amount of gas";
       drawChart(el.chartMain, {
-        xMin: 0, xMax: 1, yMin: 0, yMax: niceMax((1.0 * R * d.T) / d.P),
+        xMin: 0, xMax: N_MAX, yMin: 0, yMax: niceMax((N_MAX * R * d.T) / d.P),
         xLabel: "Amount (mol)", yLabel: "Volume (L)",
         series: [
-          { type: "line", color: "#3ec6b0", data: sampleCurve((n) => (n * R * d.T) / d.P, 0, 1, 40) },
+          { type: "line", color: "#3ec6b0", data: sampleCurve((n) => (n * R * d.T) / d.P, 0, N_MAX, 40) },
           { type: "points", color: "#e0b15a", data: records.map((r) => ({ x: r.x, y: r.y })) },
         ],
         marker: { x: d.n, y: d.V },
@@ -1107,32 +1273,58 @@
     el.graphRelation.textContent = `${a.formula} is ${share}% of the gas particles, so it makes ${share}% of the pressure.`;
   }
 
-  function updateGrahamCharts(d) {
+  function effusionRatioText() {
     const a = byId(state.molecule);
     const b = secondGas();
-    const elapsed = Math.max(0.2, (performance.now() - effusion.started) / 1000);
-    if (performance.now() - effusion.lastSample > 400) {
-      effusion.history.push({ t: elapsed, a: effusion.countA, b: effusion.countB });
-      if (effusion.history.length > 80) effusion.history.shift();
-      effusion.lastSample = performance.now();
-    }
-    const maxCount = Math.max(4, effusion.countA, effusion.countB);
-    el.chartMainTitle.textContent = "Particles escaped over time";
-    drawChart(el.chartMain, {
-      xMin: 0, xMax: Math.max(8, elapsed), yMin: 0, yMax: niceMax(maxCount * 1.15),
-      xLabel: "Time (s)", yLabel: "Particles escaped",
-      series: [
-        { type: "line", color: "#3ec6b0", data: effusion.history.map((p) => ({ x: p.t, y: p.a })) },
-        { type: "line", color: "#e0b15a", data: effusion.history.map((p) => ({ x: p.t, y: p.b })) },
-      ],
-      legend: [
-        { color: "#3ec6b0", label: a.formula },
-        { color: "#e0b15a", label: b.formula },
-      ],
+    const [light, heavy] = a.mass < b.mass ? [a, b] : [b, a];
+    const ratio = Math.sqrt(heavy.mass / light.mass);
+    if (ratio < 1.15) return `${light.formula} and ${heavy.formula} have similar masses, so they escape at about the same speed.`;
+    return `${light.formula} is lighter, so its particles move about ${ratio.toFixed(1)} times as fast as ${heavy.formula} particles and escape faster.`;
+  }
+
+  function updateGrahamCharts(d) {
+    const { ctx, w, h } = fitCanvas(el.chartMain);
+    ctx.fillStyle = "#12202b";
+    ctx.fillRect(0, 0, w, h);
+    el.chartMainTitle.textContent = "Escape race";
+
+    const left = 70;
+    const right = w - 100;
+    const barW = Math.max(40, right - left);
+    const scale = Math.max(40, ...effusion.lanes.map((l) => l.outside.length));
+    effusion.lanes.forEach((lane, i) => {
+      const y = 22 + i * 46;
+      const n = lane.outside.length;
+      ctx.fillStyle = "#e7eef4";
+      ctx.font = "600 14px Segoe UI, sans-serif";
+      ctx.fillText(lane.mol.formula, 18, y + 17);
+      ctx.fillStyle = "#1f3140";
+      ctx.beginPath();
+      ctx.roundRect(left, y, barW, 24, 6);
+      ctx.fill();
+      if (n > 0) {
+        ctx.fillStyle = lane.color;
+        ctx.beginPath();
+        ctx.roundRect(left, y, Math.max(8, (barW * n) / scale), 24, 6);
+        ctx.fill();
+      }
+      ctx.fillStyle = "#e7eef4";
+      ctx.font = "13px Segoe UI, sans-serif";
+      ctx.fillText(`${n} escaped`, right + 12, y + 17);
     });
-    const lighter = b.mass < a.mass ? b : a;
-    el.graphRelation.textContent = `${lighter.formula} is lighter, so its line should climb faster.`;
-    drawBoltzmann(d, a);
+
+    const ty = 118;
+    ctx.fillStyle = "#9fb0be";
+    ctx.font = "12px Segoe UI, sans-serif";
+    ctx.fillText("Time", 18, ty + 4);
+    ctx.fillStyle = "#1f3140";
+    ctx.fillRect(left, ty - 2, barW, 4);
+    ctx.fillStyle = "#9fb0be";
+    ctx.fillRect(left, ty - 2, (barW * effusion.time) / EFFUSION_TIME, 4);
+    ctx.fillText(effusion.done ? "Finished" : `${Math.ceil(EFFUSION_TIME - effusion.time)} s left`, right + 12, ty + 4);
+
+    el.graphRelation.textContent = effusionRatioText();
+    drawBoltzmann(d, byId(state.molecule));
   }
 
   function updateRealCharts(d) {
@@ -1144,7 +1336,7 @@
     for (const pt of realCurve) peak = Math.max(peak, pt.y);
     el.chartMainTitle.textContent = "Ideal vs. real pressure";
     drawChart(el.chartMain, {
-      xMin: 0, xMax: REAL_VMAX, yMin: 0, yMax: niceMax(peak * 1.1),
+      xMin: REAL_VMIN, xMax: REAL_VMAX, yMin: 0, yMax: niceMax(peak),
       xLabel: "Volume (L)", yLabel: "Pressure (atm)",
       series: [
         { type: "line", color: "#3ec6b0", data: idealCurve },
@@ -1234,12 +1426,12 @@
     if (state.tab === "graham") {
       return {
         title: "Effusion",
-        statement: "Lighter particles move faster, so they find the hole and escape more often.",
+        statement: "Effusion is gas escaping through a tiny hole. Lighter particles move faster, so they escape faster.",
         equation: "Lighter → escapes faster",
         proportion: "",
         graph: "",
-        hint: "Pick two gases and watch which one escapes faster. Press Reset to start the count again.",
-        held: "Both gases have the same temperature and amount.",
+        hint: "Pick two gases and watch the race.",
+        held: `Each container holds ${EFFUSION_COUNT} particles at the same temperature.`,
       };
     }
     if (state.tab === "real") {
@@ -1279,6 +1471,14 @@
       const range = card.querySelector(".var-range");
       num.readOnly = solved;
       range.disabled = solved;
+      const cfg = IDEAL_VARS[k];
+      const span = solved ? idealSpan(state.idealX, k, vals) : cfg;
+      range.min = String(span.min);
+      range.max = String(span.max);
+      range.step = solved ? "any" : String(cfg.step);
+      num.min = String(span.min);
+      num.max = String(span.max);
+      num.step = solved ? "any" : String(cfg.step);
       const text = formatIdeal(k, vals[k]);
       if (document.activeElement !== num) num.value = text;
       if (document.activeElement !== range) range.value = String(vals[k]);
@@ -1305,11 +1505,11 @@
     el.lawHint.textContent = copy.hint;
     el.heldNote.textContent = copy.held;
     el.massNote.textContent = `${mol.name}, ${mol.mass.toFixed(2)} g/mol`;
-    if (state.tab === "graham") el.chamberCaption.textContent = "Particles leave through the gold opening. Faster particles reach it more often.";
+    if (state.tab === "graham") el.chamberCaption.textContent = "Particles that reach the hole escape into the space on the right.";
     else if (isIdealExplorer() && state.solveFor === "V") el.chamberCaption.textContent = "Volume is being calculated, so the piston moves by itself.";
     else if (canDragVolume()) el.chamberCaption.textContent = "Drag the gold handle on the piston, or use the Volume slider, to change the volume.";
     else el.chamberCaption.textContent = "The piston moves by itself to keep the pressure constant.";
-    el.volumeLabel.textContent = state.tab === "graham" ? "Fixed" : `${d.V.toFixed(2)} L`;
+    el.volumeLabel.textContent = `${d.V.toFixed(2)} L`;
     el.tempC.textContent = `${(state.T - 273.15).toFixed(0)} °C`;
     if (document.activeElement !== el.tempNum) el.tempNum.value = String(Math.round(state.T));
     if (document.activeElement !== el.amountNum) el.amountNum.value = state.n.toFixed(2);
@@ -1321,8 +1521,8 @@
     const vRange = volumeRange();
     el.volumeSlider.min = String(vRange.min);
     el.volumeSlider.max = String(vRange.max);
+    el.volumeSlider.step = canDragVolume() ? "0.01" : "any";
     el.volumeSlider.disabled = !canDragVolume();
-    el.volumeSlider.classList.toggle("hidden", state.tab === "graham");
     if (document.activeElement !== el.volumeSlider) el.volumeSlider.value = String(d.V);
     if (document.activeElement !== el.tempBNum) el.tempBNum.value = String(Math.round(state.TB));
     if (document.activeElement !== el.tempSlider) el.tempSlider.value = String(Math.round(state.T));
@@ -1345,14 +1545,13 @@
 
     if (state.tab === "graham") {
       const other = secondGas();
-      const lighter = other.mass < mol.mass ? other : mol;
       stats([
-        [`${mol.formula} escaped`, String(effusion.countA)],
-        [`${other.formula} escaped`, String(effusion.countB)],
         [`${mol.formula} molar mass`, `${mol.mass.toFixed(1)} g/mol`],
+        [`${mol.formula} average speed`, `${Math.round(vAvg(d.T, mol.mass))} m/s`],
         [`${other.formula} molar mass`, `${other.mass.toFixed(1)} g/mol`],
+        [`${other.formula} average speed`, `${Math.round(vAvg(d.T, other.mass))} m/s`],
       ]);
-      el.invariantNote.textContent = `${lighter.formula} is lighter, so it should escape faster.`;
+      el.invariantNote.textContent = effusion.done ? "Race finished. Press Start again to run it once more." : "";
       return;
     }
 
@@ -1395,7 +1594,13 @@
     el.lawModes.classList.toggle("hidden", tab !== "laws");
     el.pvnrtPanel.classList.toggle("hidden", !explorer);
     el.tempWrap.classList.toggle("hidden", explorer || (tab === "laws" && (mode === "boyle" || mode === "avogadro")));
-    el.amountWrap.classList.toggle("hidden", explorer || (tab === "laws" && (mode === "boyle" || mode === "charles" || mode === "gaylussac")));
+    const race = tab === "graham";
+    el.amountWrap.classList.toggle("hidden", race || explorer || (tab === "laws" && (mode === "boyle" || mode === "charles" || mode === "gaylussac")));
+    document.getElementById("volumeWrap").classList.toggle("hidden", race);
+    document.getElementById("gasLabel").textContent = race || tab === "dalton" ? "First gas" : "Gas";
+    el.effusionRestart.classList.toggle("hidden", !race);
+    el.chamber.classList.toggle("race", race);
+    el.chartMain.classList.toggle("race", race);
     el.amountBWrap.classList.toggle("hidden", tab !== "dalton");
     el.pressureHeldWrap.classList.toggle("hidden", !(tab === "laws" && mode === "avogadro"));
     el.compareWrap.classList.toggle("hidden", tab !== "speeds");
@@ -1407,7 +1612,7 @@
     el.clearBtn.classList.toggle("hidden", tab !== "laws" && tab !== "speeds");
     el.boltzmannCard.classList.toggle("hidden", tab === "dalton" || tab === "real");
     el.boltzmannTitle.textContent = tab === "graham" ? "Why the lighter gas escapes faster" : "How fast are the molecules moving?";
-    const speciesColors = tab === "dalton";
+    const speciesColors = tab === "dalton" || race;
     el.speedLegend.classList.toggle("hidden", speciesColors);
     el.legendNote.textContent = speciesColors
       ? "Teal particles are the first gas. Gold particles are the second gas."
@@ -1416,28 +1621,22 @@
   }
 
   function resetEffusion() {
-    effusion.countA = 0;
-    effusion.countB = 0;
-    effusion.history = [];
-    effusion.started = performance.now();
-    effusion.lastSample = 0;
-    chambers.a.particles = [];
-    chambers.b.particles = [];
+    state.moleculeB = secondGas().id;
+    el.moleculeB.value = state.moleculeB;
+    effusion.time = 0;
+    effusion.done = false;
+    effusion.lanes = [];
+    effusion.size = "";
   }
 
   function applyModeDefaults(mode) {
     state.records = [];
     state.compare = false;
     el.compareToggle.checked = false;
-    state.T = 298;
-    state.n = 0.5;
-    state.V = 8;
-    state.Pheld = 1;
-    if (mode === "charles") {
-      state.n = 0.4;
-      state.Pheld = 1;
-    }
-    if (mode === "avogadro") state.n = 0.4;
+    state.T = DEFAULT_T;
+    state.n = DEFAULT_N;
+    state.V = DEFAULT_V;
+    state.Pheld = PHELD_MIN;
     state.P = (state.n * R * state.T) / state.V;
     state.idealX = IDEAL_DEFAULT_X[state.solveFor];
     state.idealMessage = "";
@@ -1466,12 +1665,12 @@
       applyModeDefaults(state.mode);
       return;
     }
-    state.T = 298;
-    state.TB = 600;
-    state.n = 0.5;
+    state.T = DEFAULT_T;
+    state.TB = 450;
+    state.n = DEFAULT_N;
     state.nB = 0.4;
-    state.V = 8;
-    state.Pheld = 1;
+    state.V = DEFAULT_V;
+    state.Pheld = PHELD_MIN;
     if (tab === "speeds") {
       state.mode = "boltzmann";
       recordPoint();
@@ -1483,14 +1682,14 @@
       state.nB = 0.4;
     }
     if (tab === "graham") {
-      state.n = 0.5;
-      state.moleculeB = state.molecule === "H2" ? "CO2" : "H2";
-      el.moleculeB.value = state.moleculeB;
+      state.molecule = "He";
+      el.molecule.value = "He";
+      state.moleculeB = "CO2";
       resetEffusion();
     }
     if (tab === "real") {
-      state.n = 1;
-      state.V = 1.2;
+      state.n = N_MAX;
+      state.V = 0.6;
       state.molecule = "CO2";
       el.molecule.value = "CO2";
     }
@@ -1499,7 +1698,7 @@
   }
 
   function setTemperature(next) {
-    const value = clamp(Number(next), 150, 700);
+    const value = clamp(Number(next), T_MIN, T_MAX);
     if (!Number.isFinite(value)) return;
     rescaleTemperature(chambers.a.particles, state.T, value);
     rescaleTemperature(chambers.b.particles, state.T, value);
@@ -1509,27 +1708,27 @@
   }
 
   function setTemperatureB(next) {
-    const value = clamp(Number(next), 150, 700);
+    const value = clamp(Number(next), T_MIN, T_MAX);
     if (!Number.isFinite(value)) return;
     rescaleTemperature(chambers.b.particles, state.TB, value);
     state.TB = value;
   }
 
   function setAmount(next) {
-    const value = clamp(Number(next), 0.1, 1);
+    const value = clamp(Number(next), N_MIN, N_MAX);
     if (!Number.isFinite(value)) return;
     state.n = Math.round(value * 100) / 100;
     recordPoint();
   }
 
   function setAmountB(next) {
-    const value = clamp(Number(next), 0.1, 1);
+    const value = clamp(Number(next), N_MIN, N_MAX);
     if (!Number.isFinite(value)) return;
     state.nB = Math.round(value * 100) / 100;
   }
 
   function setPressure(next) {
-    const value = clamp(Number(next), 0.5, 3);
+    const value = clamp(Number(next), PHELD_MIN, PHELD_MAX);
     if (!Number.isFinite(value)) return;
     state.Pheld = value;
     state.records = [];
@@ -1618,7 +1817,23 @@
     });
   }
 
+  function bindTheme() {
+    const root = document.documentElement;
+    const btn = document.getElementById("themeBtn");
+    const apply = (dark) => {
+      root.dataset.theme = dark ? "dark" : "light";
+      btn.textContent = dark ? "Light mode" : "Dark mode";
+    };
+    apply(root.dataset.theme === "dark");
+    btn.addEventListener("click", () => {
+      const dark = root.dataset.theme !== "dark";
+      apply(dark);
+      try { localStorage.setItem("idealGasTheme", root.dataset.theme); } catch (e) {}
+    });
+  }
+
   function bind() {
+    bindTheme();
     bindIdealPanel();
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1663,9 +1878,9 @@
         const dir = Number(btn.dataset.dir);
         if (btn.dataset.target === "temp") setTemperature(state.T + dir * 10);
         if (btn.dataset.target === "tempB") setTemperatureB(state.TB + dir * 10);
-        if (btn.dataset.target === "amount") setAmount(state.n + dir * 0.1);
-        if (btn.dataset.target === "amountB") setAmountB(state.nB + dir * 0.1);
-        if (btn.dataset.target === "pressure") setPressure(state.Pheld + dir * 0.25);
+        if (btn.dataset.target === "amount") setAmount(state.n + dir * 0.05);
+        if (btn.dataset.target === "amountB") setAmountB(state.nB + dir * 0.05);
+        if (btn.dataset.target === "pressure") setPressure(state.Pheld + dir * 0.1);
       });
     });
 
@@ -1707,6 +1922,11 @@
       if (state.tab === "laws") applyModeDefaults(state.mode);
       else applyTabDefaults(state.tab);
     });
+    el.effusionRestart.addEventListener("click", () => {
+      resetEffusion();
+      state.paused = false;
+      el.pauseBtn.textContent = "Pause";
+    });
     el.clearBtn.addEventListener("click", () => {
       state.records = [];
     });
@@ -1723,15 +1943,14 @@
     const rect = el.chamber.getBoundingClientRect();
 
     if (state.tab === "graham") {
-      const boxes = effusionBoxes(rect.width || 900, rect.height || 420);
-      const shown = clamp(Math.round(state.n * 90), 16, 80);
-      syncChamber("a", boxes[0], state.n, state.T, byId(state.molecule), false, shown);
-      syncChamber("b", boxes[1], state.n, state.T, secondGas(), false, shown);
-      if (!state.paused) {
-        stepParticles(chambers.a.particles, boxes[0], dt, "a");
-        stepParticles(chambers.b.particles, boxes[1], dt, "b");
-      }
-      drawEffusion(boxes);
+      const cw = rect.width || 900;
+      const ch = rect.height || 420;
+      const lanes = effusionLanes(cw, ch);
+      const size = `${Math.round(cw)}x${Math.round(ch)}`;
+      if (!effusion.lanes.length) setupEffusion(lanes, size);
+      else if (effusion.size !== size) resizeEffusion(lanes, size);
+      if (!state.paused && !effusion.done) stepEffusion(lanes, dt);
+      drawEffusion(lanes);
       updateGrahamCharts(d);
     } else {
       const boxes = chamberBoxes(d, rect.width || 900, rect.height || 420);

@@ -268,6 +268,8 @@ input[type="range"]:disabled { opacity: 0.4; cursor: not-allowed; }
 #chamber { height: 352px; touch-action: none; }
 #chartMain { height: 308px; }
 #chartBoltzmann { height: 240px; }
+#chamber.race { height: 400px; }
+#chartMain.race { height: 140px; margin-top: 4px; }
 
 .readouts {
   display: grid;
@@ -305,6 +307,38 @@ th { color: var(--muted); font-weight: 600; }
 td:first-child, th:first-child { text-align: left; }
 
 #chamberCaption { margin: 2px 0 0; }
+
+:root[data-theme="dark"] {
+  --bg: #0d151c;
+  --panel: #16222c;
+  --line: #2c3d4b;
+  --text: #e6edf3;
+  --muted: #9fb0be;
+  --teal: #4fd1bd;
+  --amber: #e8b55e;
+  color-scheme: dark;
+}
+[data-theme="dark"] .tab.active {
+  background: #e6edf3;
+  border-color: #e6edf3;
+  color: #0d151c;
+}
+[data-theme="dark"] .mode.active {
+  background: #17897b;
+  border-color: #17897b;
+  color: white;
+}
+[data-theme="dark"] select,
+[data-theme="dark"] input[type="number"],
+[data-theme="dark"] .solve,
+[data-theme="dark"] .var-card { background: #0f1921; }
+[data-theme="dark"] .solve.active { background: #d7a24a; color: #1a1206; }
+[data-theme="dark"] .var-card.solved { background: #2a2417; }
+[data-theme="dark"] .var-card.solved .var-value input { background: transparent; }
+[data-theme="dark"] .volume-read { background: #0f1921; }
+[data-theme="dark"] #chamber,
+[data-theme="dark"] #chartMain,
+[data-theme="dark"] #chartBoltzmann { outline: 1px solid var(--line); }
 
 @media (max-height: 820px) {
   #chamber { height: 300px; }
